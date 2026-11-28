@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y repo git curl zip unzip python3
+          sudo apt-get install -y repo git curl zip unzip python3 flex bison libssl-dev bc
           git config --global user.name "gki-builder"
           git config --global user.email "builder@example.com"
 
@@ -65,31 +65,34 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/kernel/common"
           curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s main
+          # Bazel 沙箱不会跟随指向 common/ 之外的符号链接，换成实体目录
+          rm -f drivers/kernelsu
+          cp -a "$GITHUB_WORKSPACE/kernel/KernelSU/kernel" drivers/kernelsu
+          ls drivers/kernelsu | head
           echo "--- drivers/Makefile ---"
           grep -n "kernelsu" drivers/Makefile || true
           echo "--- drivers/Kconfig ---"
           grep -n "kernelsu" drivers/Kconfig || true
 
-      - name: Enable CONFIG_KSU + CONFIG_KPM
+      - name: Enable CONFIG_KSU + CONFIG_KPM (canonical)
         run: |
           cd "$GITHUB_WORKSPACE/kernel/common"
-          printf '\n# SukiSU built-in + KPM\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
-          tail -6 arch/arm64/configs/gki_defconfig
+          printf '\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
+          make ARCH=arm64 CC=gcc gki_defconfig >/dev/null
+          echo "--- merged .config (KSU/KPM/KALLSYMS) ---"
+          grep -E "CONFIG_(KSU|KPM|KALLSYMS)" .config || true
+          make ARCH=arm64 CC=gcc savedefconfig >/dev/null
+          cp defconfig arch/arm64/configs/gki_defconfig
+          echo "--- normalized gki_defconfig ---"
+          grep -E "CONFIG_(KSU|KPM|KALLSYMS)" arch/arm64/configs/gki_defconfig || true
 
       - name: Build with kleaf
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           cd "$GITHUB_WORKSPACE/kernel"
-          export BUILD_NUMBER="${{ inputs.build_number }}"
           echo "BUILD_NUMBER=$BUILD_NUMBER"
-          set +e
-          tools/bazel build //common:kernel_aarch64_dist --build_number="$BUILD_NUMBER"
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "::warning::带 --build_number 构建失败，退回不带该参数重试"
-            tools/bazel build //common:kernel_aarch64_dist
-            rc=$?
-          fi
-          exit $rc
+          tools/bazel build //common:kernel_aarch64_dist
 
       - name: Collect artifacts
         run: |
