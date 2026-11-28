@@ -1,0 +1,91 @@
+name: Build KPM (make)
+
+# 用和原厂完全相同的 ACK commit，走 legacy make 构建（不经过 kleaf 的
+# savedefconfig 校验），加上 SukiSU 内置 + CONFIG_KPM=y。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      BUILD_NUMBER: "12829524"
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          tool-cache: true
+          swap-storage: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            python3 zip unzip curl git ccache clang lld llvm dwarves
+
+      - name: Download exact ACK source (38447e018c92)
+        run: |
+          mkdir -p src && cd src
+          curl -fL --retry 3 -o common.tar.gz \
+            "https://android.googlesource.com/kernel/common/+archive/38447e018c92f6ae182067a02a6954fa92b33a73.tar.gz"
+          tar xzf common.tar.gz
+          rm -f common.tar.gz
+          test -f Makefile
+          head -5 Makefile
+
+      - name: Integrate SukiSU Nova
+        run: |
+          cd src
+          git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU-Nova ../KernelSU
+          rm -rf drivers/kernelsu
+          cp -a ../KernelSU/kernel drivers/kernelsu
+          test -f drivers/kernelsu/Kconfig
+          grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          echo "--- Makefile ---"; grep -n kernelsu drivers/Makefile
+          echo "--- Kconfig ---"; grep -n kernelsu drivers/Kconfig
+
+      - name: Configure KSU + KPM
+        run: |
+          cd src
+          printf '\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
+          tail -5 arch/arm64/configs/gki_defconfig
+
+      - name: Build kernel
+        run: |
+          cd src
+          make -j"$(nproc)" LLVM=1 ARCH=arm64 O=out KCFLAGS+=-Wno-error gki_defconfig
+          echo "--- .config (KSU/KPM/KALLSYMS) ---"
+          grep -E "CONFIG_(KSU|KPM|KALLSYMS)" out/.config || true
+          make -j"$(nproc)" LLVM=1 ARCH=arm64 O=out KCFLAGS+=-Wno-error Image
+          ls -l out/arch/arm64/boot/Image
+
+      - name: Show version string
+        run: |
+          cd src
+          strings out/arch/arm64/boot/Image | grep -m5 -E '^6\.6\.[0-9]+' || true
+          echo "--- KSU strings ---"
+          strings out/arch/arm64/boot/Image | grep -m5 -iE 'kernelsu|ksu_handle' || echo "WARNING: no KSU strings"
+
+      - name: Pack AnyKernel3
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth=1 https://github.com/WildKernels/AnyKernel3 ak3
+          cp src/out/arch/arm64/boot/Image ak3/Image
+          if grep -q '^device.name1=' ak3/anykernel.sh; then
+            sed -i 's/^device.name1=.*/device.name1=TB322FC/' ak3/anykernel.sh
+          fi
+          cd ak3 && zip -r9 "$GITHUB_WORKSPACE/AnyKernel3-TB322FC-KPM.zip" . -x '.git/*'
+          ls -l "$GITHUB_WORKSPACE/AnyKernel3-TB322FC-KPM.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-kpm
+          path: |
+            src/out/arch/arm64/boot/Image
+            AnyKernel3-TB322FC-KPM.zip
