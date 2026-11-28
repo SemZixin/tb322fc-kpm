@@ -47,8 +47,12 @@ jobs:
       - name: Pin kernel to device commit
         run: |
           cd "$GITHUB_WORKSPACE/kernel/common"
-          git fetch origin 38447e018c92f6ae182067a02a6954fa92b33a73
-          git checkout 38447e018c92f6ae182067a02a6954fa92b33a73
+          SHA=38447e018c92f6ae182067a02a6954fa92b33a73
+          git remote -v || true
+          if ! git cat-file -e "$SHA" 2>/dev/null; then
+            git fetch https://android.googlesource.com/kernel/common "$SHA"
+          fi
+          git checkout "$SHA"
           git log -1 --format='%H %cd %s'
 
       - name: SUSFS stage (not enabled in v1)
