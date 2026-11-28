@@ -78,11 +78,34 @@ jobs:
           grep -n "kernelsu" drivers/Makefile || true
           echo "--- drivers/Kconfig ---"
           grep -n "kernelsu" drivers/Kconfig || true
-          # 用 gki_build_config_fragment 注入配置：kleaf 在设置该 flag 时会跳过
-          # "savedefconfig 必须与 gki_defconfig 完全一致" 的检查
+          # 用 gki_build_config_fragment 注入配置（这个 flag 在这版 kleaf 里
+          # 并不会自动关闭 check_defconfig，所以下面还要手动关掉检查）
           printf 'CONFIG_KSU=y\nCONFIG_KPM=y\n' > sukisu.fragment
           echo "--- fragment ---"
           cat sukisu.fragment
+
+      - name: Disable defconfig check + append config
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel/common"
+          printf '\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
+          python3 - <<'PY'
+          import sys
+          p = "BUILD.bazel"
+          s = open(p).read()
+          if '"check_defconfig"' in s:
+              print("already patched")
+          else:
+              old = '"kernel_aarch64": {\n'
+              new = '"kernel_aarch64": {\n        "check_defconfig": "disabled",\n'
+              if old not in s:
+                  print("ERROR: target_configs entry for kernel_aarch64 not found")
+                  sys.exit(1)
+              s = s.replace(old, new, 1)
+              open(p, "w").write(s)
+              print("patched define_common_kernels: kernel_aarch64 check_defconfig=disabled")
+          PY
+          grep -n "check_defconfig" BUILD.bazel | head
+          tail -4 arch/arm64/configs/gki_defconfig
 
       - name: Build with kleaf
         env:
@@ -106,6 +129,11 @@ jobs:
           strings "$GITHUB_WORKSPACE/out/Image" | grep -m1 -E '^6\.6\.[0-9]+' || true
           echo "--- KSU/KPM symbols in Image ---"
           strings "$GITHUB_WORKSPACE/out/Image" | grep -m5 -iE 'kernelsu|ksu_handle' || echo "WARNING: no KSU strings found"
+          echo "--- built .config KSU/KPM ---"
+          find out -name '.config' -path '*android15-6.6*' | head -3
+          for f in $(find out -name '.config' -path '*android15-6.6*' | head -1); do
+            grep -E "CONFIG_(KSU|KPM|KALLSYMS)" "$f" || true
+          done
 
       - name: Pack AnyKernel3
         run: |
