@@ -1,0 +1,117 @@
+name: Build GKI 6.6 (SukiSU + KPM)
+
+# 用法：仓库 → Actions → 左侧 "Build GKI 6.6 (SukiSU + KPM)" → Run workflow
+# 第一版保持 enable_susfs = false，先确保能开机拿到 KPM；成功后再开 SUSFS 跑第二版。
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "版本串里的 -ab 编号（默认对齐现网 12829524）"
+        required: false
+        default: "12829524"
+      enable_susfs:
+        description: "第二阶段：打 SUSFS 补丁（第一版请保持 false）"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          tool-cache: true
+          swap-storage: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y repo git curl zip unzip python3
+          git config --global user.name "gki-builder"
+          git config --global user.email "builder@example.com"
+
+      - name: Repo init + sync (ACK android15-6.6)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/kernel"
+          cd "$GITHUB_WORKSPACE/kernel"
+          repo init -u https://android.googlesource.com/kernel/manifest -b common-android15-6.6
+          repo sync -c -j"$(nproc)" --no-tags --no-clone-bundle
+
+      - name: Pin kernel to device commit
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel/common"
+          git fetch origin 38447e018c92f6ae182067a02a6954fa92b33a73
+          git checkout 38447e018c92f6ae182067a02a6954fa92b33a73
+          git log -1 --format='%H %cd %s'
+
+      - name: SUSFS stage (not enabled in v1)
+        if: ${{ inputs.enable_susfs }}
+        run: |
+          echo "::error::第一版先不要开 SUSFS。等 KPM 版能开机后，再在这里接 susfs4ksu 补丁。"
+          exit 1
+
+      - name: Integrate SukiSU (main branch)
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel/common"
+          curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s main
+          echo "--- drivers/Makefile ---"
+          grep -n "kernelsu" drivers/Makefile || true
+          echo "--- drivers/Kconfig ---"
+          grep -n "kernelsu" drivers/Kconfig || true
+
+      - name: Enable CONFIG_KSU + CONFIG_KPM
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel/common"
+          printf '\n# SukiSU built-in + KPM\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
+          tail -6 arch/arm64/configs/gki_defconfig
+
+      - name: Build with kleaf
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel"
+          export BUILD_NUMBER="${{ inputs.build_number }}"
+          echo "BUILD_NUMBER=$BUILD_NUMBER"
+          set +e
+          tools/bazel build //common:kernel_aarch64_dist --build_number="$BUILD_NUMBER"
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "::warning::带 --build_number 构建失败，退回不带该参数重试"
+            tools/bazel build //common:kernel_aarch64_dist
+            rc=$?
+          fi
+          exit $rc
+
+      - name: Collect artifacts
+        run: |
+          cd "$GITHUB_WORKSPACE/kernel"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          IMG="$(find out -type f -name Image | head -n1)"
+          echo "Image = $IMG"
+          test -n "$IMG"
+          cp "$IMG" "$GITHUB_WORKSPACE/out/Image"
+          ls -l "$GITHUB_WORKSPACE/out/Image"
+          echo "--- kernel version string ---"
+          strings "$GITHUB_WORKSPACE/out/Image" | grep -m1 -E '^6\.6\.[0-9]+' || true
+
+      - name: Pack AnyKernel3
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth=1 https://github.com/WildKernels/AnyKernel3 ak3
+          cp out/Image ak3/Image
+          if grep -q '^device.name1=' ak3/anykernel.sh; then
+            sed -i 's/^device.name1=.*/device.name1=TB322FC/' ak3/anykernel.sh
+          fi
+          grep -n "device.name1" ak3/anykernel.sh || true
+          cd ak3
+          zip -r9 "$GITHUB_WORKSPACE/out/AnyKernel3-TB322FC-KPM.zip" . -x '.git/*'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gki-kpm
+          path: out/
