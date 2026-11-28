@@ -65,9 +65,14 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/kernel/common"
           curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" | bash -s main
-          # Bazel 沙箱不会跟随指向 common/ 之外的符号链接，换成实体目录
+          # setup.sh 把仓库 clone 到 GKI_ROOT（这里就是 common/），
+          # 且 Bazel 沙箱不跟随符号链接，所以换成实体目录
+          SRC="$GITHUB_WORKSPACE/kernel/common/KernelSU/kernel"
+          [ -d "$SRC" ] || SRC="$GITHUB_WORKSPACE/kernel/KernelSU/kernel"
+          test -d "$SRC"
           rm -f drivers/kernelsu
-          cp -a "$GITHUB_WORKSPACE/kernel/KernelSU/kernel" drivers/kernelsu
+          cp -a "$SRC" drivers/kernelsu
+          test -f drivers/kernelsu/Kconfig
           ls drivers/kernelsu | head
           echo "--- drivers/Makefile ---"
           grep -n "kernelsu" drivers/Makefile || true
