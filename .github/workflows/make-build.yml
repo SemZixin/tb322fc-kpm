@@ -56,11 +56,21 @@ jobs:
           echo "--- Makefile ---"; grep -n kernelsu drivers/Makefile
           echo "--- Kconfig ---"; grep -n kernelsu drivers/Kconfig
 
-      - name: Configure KSU + KPM
+      - name: Configure KSU + KPM + exact LOCALVERSION
         run: |
           cd src
           printf '\nCONFIG_KSU=y\nCONFIG_KPM=y\n' >> arch/arm64/configs/gki_defconfig
-          tail -5 arch/arm64/configs/gki_defconfig
+          # 让内核版本串和设备原厂完全一致：
+          # 6.6.56-android15-8-g38447e018c92-ab12829524-4k
+          # 否则 vendor 模块 vermagic 不匹配会加载失败
+          WANT='-android15-8-g38447e018c92-ab12829524-4k'
+          if grep -q '^CONFIG_LOCALVERSION=' arch/arm64/configs/gki_defconfig; then
+            sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"$WANT\"|" arch/arm64/configs/gki_defconfig
+          else
+            printf 'CONFIG_LOCALVERSION="%s"\n' "$WANT" >> arch/arm64/configs/gki_defconfig
+          fi
+          grep -n 'CONFIG_LOCALVERSION' arch/arm64/configs/gki_defconfig
+          tail -8 arch/arm64/configs/gki_defconfig
 
       - name: Build kernel
         run: |
