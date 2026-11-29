@@ -72,9 +72,25 @@ jobs:
           grep -n 'CONFIG_LOCALVERSION' arch/arm64/configs/gki_defconfig
           tail -8 arch/arm64/configs/gki_defconfig
 
+      - name: Download AOSP clang r510928 toolchain
+        run: |
+          mkdir -p toolchain && cd toolchain
+          curl -fL --retry 3 -o clang.zip \
+            "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip"
+          unzip -q clang.zip -d clang
+          curl -fL --retry 3 -o build-tools.zip \
+            "https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip"
+          unzip -q build-tools.zip -d build-tools
+          CLANG_BIN="$(dirname "$(find clang -type f -name clang | head -n1)")"
+          echo "CLANG_BIN=$PWD/$CLANG_BIN" >> "$GITHUB_ENV"
+          "$CLANG_BIN/clang" --version | head -n1
+          ls build-tools | head
+
       - name: Build kernel
         run: |
           cd src
+          export PATH="$CLANG_BIN:$GITHUB_WORKSPACE/toolchain/build-tools/bin:$PATH"
+          which clang; clang --version | head -n1
           make -j"$(nproc)" LLVM=1 ARCH=arm64 O=out KCFLAGS+=-Wno-error gki_defconfig
           echo "--- .config (KSU/KPM/KALLSYMS) ---"
           grep -E "CONFIG_(KSU|KPM|KALLSYMS)" out/.config || true
